@@ -1,0 +1,103 @@
+name: Build AriosMenuKey iOS Dylib & Deb
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Prepare build directories
+        run: |
+          mkdir -p build/obj
+          mkdir -p build/deb/Library/MobileSubstrate/DynamicLibraries
+          mkdir -p build/deb/DEBIAN
+
+      - name: Compile src/AriosMenuKey.mm (arm64)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -std=c++17 \
+            -ObjC++ \
+            -fobjc-arc \
+            -fmodules \
+            -dynamiclib \
+            -O2 \
+            -Wall \
+            -Wno-deprecated-declarations \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework Security \
+            -framework CoreGraphics \
+            -install_name /Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib \
+            src/AriosMenuKey.mm \
+            -o build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+
+      - name: Sign Dylib (ad-hoc ldid / codesign)
+        run: |
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+          else
+            codesign -f -s - build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+          fi
+
+      - name: Create Filter Plist & Debian Control
+        run: |
+          cat << 'EOF' > build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
+          {
+              Filter = {
+                  Bundles = (
+                      "com.apple.UIKit"
+                  );
+              };
+          }
+          EOF
+
+          cat << 'EOF' > build/deb/DEBIAN/control
+          Package: com.arios.menukey
+          Name: AriosMenuKey
+          Version: 1.0.0
+          Architecture: iphoneos-arm
+          Description: ARVIPP Full Metal UI & Pass-Through Overlay Menu
+          Maintainer: Arios
+          Author: Arios
+          Section: Tweaks
+          Depends: mobilesubstrate
+          EOF
+
+      - name: Package .deb (if dpkg-deb is available)
+        run: |
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            brew install dpkg
+          fi
+          chmod -R 0755 build/deb/DEBIAN
+          dpkg-deb -Zgzip -b build/deb build/com.arios.menukey_1.0.0_iphoneos-arm.deb
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AriosMenuKey-iOS-Build
+          path: |
+            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
+            build/com.arios.menukey_1.0.0_iphoneos-arm.deb
